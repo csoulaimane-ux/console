@@ -529,6 +529,7 @@ function DemoAPI(){
     saveCompany(p){
       if(!String(p.name||'').trim())return fail('La raison sociale est obligatoire.');
       const mx=parseInt(p.max_users,10)||3;if(mx<1)return fail('Le nombre maximum d’utilisateurs doit être au moins 1.');
+      const dup=coDuplicates(p,db.companies);if(dup.length)return fail('Société déjà enregistrée — '+dup.join(' · '));
       if(p.id){const c=co(p.id);if(!c)return fail('Société introuvable.');if(mx<act(c.id))return fail('Cette société a déjà '+act(c.id)+' utilisateurs actifs : désactivez-en avant de baisser la limite.');
         Object.assign(c,p,{max_users:mx,price_mad:Number(p.price_mad)||0,expires_at:p.expires_at||null});log(c.id,'Société modifiée',{formule:p.plan,max:mx,expire:p.expires_at});return ok(c.id)}
       const c=Object.assign({status:'active',created_at:new Date().toISOString()},p,{id:uid(),max_users:mx,price_mad:Number(p.price_mad)||0,expires_at:p.expires_at||null});
@@ -1143,12 +1144,27 @@ function payBox(c){
 }
 
 /* ---------- comptes à rattacher ---------- */
+/* Société déjà liée à l'e-mail : même adresse que la fiche société, ou même domaine professionnel
+   (les messageries publiques — gmail, hotmail… — ne comptent pas). */
+const PUB_DOM=['gmail.com','googlemail.com','yahoo.com','yahoo.fr','ymail.com','hotmail.com','hotmail.fr','outlook.com','outlook.fr','live.com','live.fr','msn.com','icloud.com','me.com','aol.com','gmx.com','gmx.fr','protonmail.com','proton.me','menara.ma','laposte.net','orange.fr','free.fr'];
+function mailDom(e){const r=/@([^@\s]+)$/.exec(String(e||'').trim().toLowerCase());return r?r[1]:''}
+function linkedCos(x,cs){
+  const em=String(x.email||'').trim().toLowerCase(),d=mailDom(em);if(!em)return [];
+  if(x.company_id){const r=cs.filter(c=>c.id===x.company_id);if(r.length)return r}
+  let r=cs.filter(c=>String(c.email||'').trim().toLowerCase()===em);if(r.length)return r;
+  if(d&&!PUB_DOM.includes(d)){r=cs.filter(c=>mailDom(c.email)===d);if(r.length)return r}
+  return [];
+}
 function renderPend(m){
   const u=OV.unassigned,cs=OV.companies;
+  const opt=c=>'<option value="'+E(c.id)+'">'+E(c.name)+' ('+c.active_users+'/'+c.max_users+')</option>';
+  const coSel=x=>{const l=linkedCos(x,cs);
+    return l.length?'<select class="sel p-c">'+(l.length>1?'<option value="">— Choisir —</option>':'')+l.map(opt).join('')+'</select><div class="muted" style="font-size:12px;margin-top:3px">Société reconnue par l’e-mail</div>'
+      :'<select class="sel p-c"><option value="">— Choisir —</option>'+cs.map(opt).join('')+'</select>'};
   m.innerHTML=head('Comptes à rattacher','Personnes inscrites sans invitation : choisissez leur société et leur rôle.')
    +'<div class="card">'+(u.length?'<div class="tw"><table><thead><tr><th>Personne</th><th>Inscrit le</th><th>Société</th><th>Rôle</th><th></th></tr></thead><tbody>'
      +u.map(x=>'<tr data-u="'+E(x.user_id)+'"><td class="nm"><b>'+E(x.full_name||'—')+'</b><small>'+E(x.email)+'</small></td><td class="muted">'+fdt(x.created_at)+'</td>'
-       +'<td><select class="sel p-c"><option value="">— Choisir —</option>'+cs.map(c=>'<option value="'+E(c.id)+'">'+E(c.name)+' ('+c.active_users+'/'+c.max_users+')</option>').join('')+'</select></td>'
+       +'<td>'+coSel(x)+'</td>'
        +'<td>'+roleSel(x.role,'p-r')+'</td><td><button class="btn sm p-s">Rattacher et activer</button></td></tr>').join('')+'</tbody></table></div>'
      :'<div class="empty"><b>Aucun compte en attente</b>Les personnes qui créent un compte sans invitation apparaîtront ici.</div>')+'</div>';
   m.querySelectorAll('tr[data-u]').forEach(tr=>{tr.querySelector('.p-s').onclick=ev=>{const cid=tr.querySelector('.p-c').value;if(!cid){toast('Choisissez une société.',true);return}
@@ -1265,6 +1281,16 @@ function tabsBox(o){
   };
 }
 
+/* Doublons : une société ne peut pas reprendre le nom, l'ICE, l'IF, le RC ou la CNSS d'une autre déjà enregistrée */
+const DUP_FIELDS=[['name','Raison sociale','t'],['ice','ICE','n'],['if_num','Identifiant fiscal (IF)','n'],['rc','Registre de commerce (RC)','t'],['cnss','CNSS','n']];
+function dupKey(v,kind){let s=String(v==null?'':v).trim().toLowerCase();if(!s)return '';
+  if(kind==='n')return s.replace(/\D/g,'').replace(/^0+/,'')||'';
+  return s.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\b(sarl|sa|sas|sarlau|sarl au|snc|ste|societe)\b/g,' ').replace(/[^a-z0-9؀-ۿ]+/g,'')}
+function coDuplicates(p,cs){const out=[];
+  DUP_FIELDS.forEach(f=>{const k=dupKey(p[f[0]],f[2]);if(!k)return;
+    const o=cs.find(c=>String(c.id)!==String(p.id||'')&&dupKey(c[f[0]],f[2])===k);
+    if(o)out.push(f[1]+' « '+String(p[f[0]]).trim()+' » déjà utilisé par '+o.name)});
+  return out}
 function companyForm(c){
   const isNew=!c;c=c||{plan:'Mensuel',max_users:3,starts_at:todayStr(),price_mad:''};
   if(isNew)c.expires_at=addPeriod(c.starts_at,1,0);
@@ -1294,6 +1320,8 @@ function companyForm(c){
     if(!p.name){toast('La raison sociale est obligatoire.',true);g('name').focus();return}
     const mx=parseInt(p.max_users,10);if(!(mx>=1)){toast('Le nombre maximum d’utilisateurs doit être au moins 1.',true);return}
     if(p.expires_at&&p.starts_at&&p.expires_at<p.starts_at){toast('La date de fin est avant la date de début.',true);return}
+    const dup=coDuplicates(p,OV&&OV.companies||[]);
+    if(dup.length){toast('Société déjà enregistrée — '+dup.join(' · '),true);const f=g(DUP_FIELDS.find(x=>dup[0].indexOf(x[1])===0)[0]);if(f)f.focus();return}
     let users=[];
     if(isNew){users=[...o.querySelectorAll('.urow')].map(r=>({n:r.querySelector('.ur-n').value.trim(),e:r.querySelector('.ur-e').value.trim(),r:r.querySelector('.ur-r').value})).filter(u=>u.e||u.n);
       const bad=users.find(u=>!emailOk(u.e));if(bad){toast('E-mail manquant ou invalide pour « '+(bad.n||bad.e)+' ».',true);return}
